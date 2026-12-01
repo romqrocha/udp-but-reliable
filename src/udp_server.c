@@ -72,7 +72,7 @@ static int on_packet_received(Header *header, char *recv_buffer, char *send_buff
     byte gate[sizeof(Packet)];
     Packet *packet = (Packet *)gate;
 
-    ssize_t length = receive_packet(client_fd, gate, &peer, &peer_length);
+    ssize_t length = receive_packet(client_fd, gate, &peer);
     if (length < 0) {
         // drop packet
         // we'll request again on a timeout

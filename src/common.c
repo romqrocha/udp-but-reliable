@@ -124,8 +124,9 @@ int send_packet(int sender_fd, const struct sockaddr_in *peer, Header *header, c
     return res;
 }
 
-int receive_packet(int receiver_fd, void *buffer, struct sockaddr_in *peer, socklen_t *peer_length) {
-    ssize_t length = recvfrom(receiver_fd, buffer, MSS, 0, (struct sockaddr *)peer, peer_length);
+int receive_packet(int receiver_fd, void *buffer, struct sockaddr_in *peer) {
+    socklen_t addr_length = sizeof(*peer);
+    ssize_t length = recvfrom(receiver_fd, buffer, MSS, 0, (struct sockaddr *)peer, &addr_length);
     if (length < 0) {
         perror("recvfrom");
         return ERR;

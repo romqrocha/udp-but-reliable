@@ -16,7 +16,7 @@
 #define MAX_USER_INPUT 64
 #define MSS 1024
 #define BUFFER_SIZE (WINDOW_LENGTH + 1) * MSS
-#define MAX_RTT_MS 10000
+#define MAX_RTT_MS 500
 #define MAX_RETRIES 5
 
 typedef unsigned long ulong;
@@ -83,7 +83,7 @@ int send_packet(int sender_fd, const struct sockaddr_in *peer, Header *header, c
 /// @param peer where to write the peer's address
 /// @param peer_length where to write the length of the peer's address
 /// @return Number of bytes received (>= 0) / ERR / ERR_CORRUPTED
-int receive_packet(int receiver_fd, void *buffer, struct sockaddr_in *peer, socklen_t *peer_length);
+int receive_packet(int receiver_fd, void *buffer, struct sockaddr_in *peer);
 
 
 /// @return The monotonic time in milliseconds 

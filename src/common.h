@@ -17,10 +17,7 @@
 #define ERR_WINDOW_FULL -10
 
 #define WINDOW_LENGTH 2
-#define MAX_USER_INPUT 64
 #define MSS 1024
-#define BUFFER_SIZE (WINDOW_LENGTH + 1) * MSS
-#define MAX_RTT_MS 500
 #define MAX_RETRIES 4
 #define MIN_RTTVAR_MS 20
 #define DEFAULT_PACKET_TIMEOUT_MS 3000
@@ -33,14 +30,15 @@ typedef unsigned char byte;
 #define MASK_SEQ 1
 #define MASK_ACK 2
 #define HEADER_NETWORK_SIZE (2*sizeof(ushort) + sizeof(byte) + sizeof(uint))
-typedef struct Header2 {
+
+typedef struct Header {
     ushort checksum;
     byte flags;
     uint sync;
     ushort length;
-} Header2;
-Header2 make_ack_header(uint ack);
-Header2 make_seq_header(uint seq, ushort payload_len);
+} Header;
+Header make_ack_header(uint ack);
+Header make_seq_header(uint seq, ushort payload_len);
 
 typedef struct SentPacket {
     long time;
@@ -88,7 +86,7 @@ byte checksum_is_valid(void *packet, int length);
 
 /// @brief Returns the length of the entire network packet in bytes
 /// @param header the packet's header
-size_t packet_length(Header2 *header);
+size_t packet_length(Header *header);
 
 /// @brief Increments a SEQ Number, ACK Number, or similar by wrapping around the window length
 /// @param sync_num the number to be incremented
@@ -118,7 +116,7 @@ byte is_window_full(Connection *conn);
 /// @param header packet metadata
 /// @param payload the payload being sent
 /// @return Number of bytes sent (>= 0) / ERR / ERR_OUT_OF_MEM
-int send_packet(int sender_fd, Connection *conn, Header2 *header, byte *payload);
+int send_packet(int sender_fd, Connection *conn, Header *header, byte *payload);
 
 /// @brief Receive a packet
 /// @param receiver_fd the socket fd used for receiving the message

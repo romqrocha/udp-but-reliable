@@ -95,7 +95,7 @@ static int on_user_input(int client_fd, Connection *conn, char buffer[MSS - HEAD
     }
     memcpy(payload, buffer, payload_len);
     
-    Header2 header = make_seq_header(conn->next_seq, payload_len);
+    Header header = make_seq_header(conn->next_seq, payload_len);
     res = send_packet(client_fd, conn, &header, payload);
     if (res < 0) {
         perror("send_packet");
@@ -111,6 +111,45 @@ static int on_packet_arrived(int receiver_fd, Connection *conn)
     ssize_t bytes_received = receive_packet(receiver_fd, conn);
     if (bytes_received < 0) {
         return bytes_received;
+    }
+
+    uint next_to_process = conn->packets_processed % (WINDOW_LENGTH + 1);
+    if (next_to_process == decrement_sync(conn->last_ack_sent)) {
+        byte *payload = conn->recv_buff[next_to_process].payload;
+        ushort payload_len = conn->recv_buff[next_to_process].payload_len;
+
+        FILE *file;
+        do {
+            file = fopen("./ProcessedMessages.txt", "a");
+        } while (file == NULL && errno == EINTR); 
+        if (file == NULL) {
+            perror("fopen");
+            return ERR;
+        }
+
+        int bytes = 0;
+        do {
+            bytes += fwrite(payload, sizeof(byte), max(0, payload_len - 1 - bytes), file);
+        } while (bytes < 0 && errno == EINTR);
+        if (bytes < 0) {
+            perror("fwrite");
+            return ERR;
+        }
+
+        char newline = '\n';
+        bytes = fwrite(&newline, sizeof(char), 1, file);
+        if (bytes < 0) {
+            perror("fwrite");
+            return ERR;
+        }
+
+        int res = fclose(file);
+        if (res < 0) {
+            perror("fclose");
+            return ERR;
+        }
+
+        conn->packets_processed++;
     }
 
     return res;
@@ -186,7 +225,7 @@ static int main_loop(struct pollfd *fds_watched, int client_fd, Connection *conn
                 return ERR_MAX_RETRIES;
             }
 
-            Header2 header = make_seq_header(seq, pending_pkt->payload_len);
+            Header header = make_seq_header(seq, pending_pkt->payload_len);
             res = send_packet(client_fd, conn, &header, pending_pkt->payload);
             if (res < 0) {
                 printf("Error resending packet %d\n", header.sync);

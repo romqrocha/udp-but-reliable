@@ -49,8 +49,8 @@ Connection make_connection(struct sockaddr_in *peer_addr_in) {
     return conn;
 }
 
-Header2 make_ack_header(uint ack) {
-    Header2 header;
+Header make_ack_header(uint ack) {
+    Header header;
     header.checksum = 0;
     header.flags = MASK_ACK;
     header.sync = ack;
@@ -58,8 +58,8 @@ Header2 make_ack_header(uint ack) {
     return header;
 }
 
-Header2 make_seq_header(uint seq, ushort payload_len) {
-    Header2 header;
+Header make_seq_header(uint seq, ushort payload_len) {
+    Header header;
     header.checksum = 0;
     header.flags = MASK_SEQ;
     header.sync = seq;
@@ -105,7 +105,7 @@ byte checksum_is_valid(void *packet, int length) {
     return claim == actual;
 }
 
-size_t packet_length(Header2 *header) {
+size_t packet_length(Header *header) {
     size_t len = 0;
     len += HEADER_NETWORK_SIZE;
     len += header->length;
@@ -158,7 +158,7 @@ void add_to_send_buff(Connection *conn, byte *payload, ushort len, uint seq) {
     slot->time = monotonic_ms;
 }
 
-int send_packet(int sender_fd, Connection *conn, Header2 *header, byte *payload) 
+int send_packet(int sender_fd, Connection *conn, Header *header, byte *payload) 
 {
     // normalize edge cases
     if (payload == NULL) {
@@ -262,7 +262,7 @@ int receive_packet(int receiver_fd, Connection *conn) {
     byte *ptr_payload = ((byte *)((byte *)ptr_length + sizeof(*ptr_length))); 
 
     // extract the header data, doing byte reordering where needed
-    Header2 header;
+    Header header;
     header.checksum = ntohs(*ptr_checksum);
     header.flags = *ptr_flags; // no need to do endian conversion on 1-byte data
     header.sync = ntohl(*ptr_sync);
@@ -305,7 +305,7 @@ int receive_packet(int receiver_fd, Connection *conn) {
         }
 
         // acknowledge
-        Header2 ack_header = make_ack_header(next_ack);
+        Header ack_header = make_ack_header(next_ack);
         int res = send_packet(receiver_fd, conn, &ack_header, NULL);
         if (res < 0) {
             perror("send_packet(ack_header)");
@@ -348,7 +348,7 @@ int receive_packet(int receiver_fd, Connection *conn) {
                 return ERR_MAX_RETRIES;
             }
 
-            Header2 header = make_seq_header(seq, pending_pkt->payload_len);
+            Header header = make_seq_header(seq, pending_pkt->payload_len);
             int res = send_packet(receiver_fd, conn, &header, pending_pkt->payload);
             if (res < 0) {
                 printf("Error resending packet %d (error %d)\n", header.sync, res);

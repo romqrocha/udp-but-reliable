@@ -85,7 +85,7 @@ static int on_packet_arrived(int receiver_fd, Connection *conn)
         reply_payload[0] = '>';
         memcpy(reply_payload + 1, payload, payload_len);
 
-        Header2 reply_header = make_seq_header(conn->next_seq, reply_payload_len);
+        Header reply_header = make_seq_header(conn->next_seq, reply_payload_len);
         int res = send_packet(receiver_fd, conn, &reply_header, reply_payload);
         if (res < 0) {
             perror("send_packet(reply_header)");
@@ -157,7 +157,7 @@ static int main_loop(struct pollfd *watched_fd, int server_fd, Connection *conn)
                 return ERR_MAX_RETRIES;
             }
 
-            Header2 header = make_seq_header(conn->last_ack_rcvd, pending_pkt->payload_len);
+            Header header = make_seq_header(conn->last_ack_rcvd, pending_pkt->payload_len);
             res = send_packet(server_fd, conn, &header, pending_pkt->payload);
             if (res < 0) {
                 printf("Error resending packet %d\n", header.sync);

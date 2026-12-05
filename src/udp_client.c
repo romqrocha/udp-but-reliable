@@ -12,9 +12,6 @@
 #define ARG_COUNT 3
 #define NUM_FDS 2
 
-static int retries = 0;
-static uint last_ack = 0;
-
 typedef struct Args {
     struct in_addr network_ip;
     unsigned short network_port;
@@ -74,22 +71,32 @@ static int sock_init(Args args, struct sockaddr_in *sockaddr, int *client_fd)
     return OK;
 }
 
-static int on_user_input(Header *header, char *buffer, size_t max_length, int client_fd, 
-    const struct sockaddr_in *peer_sock, long *timeouts) 
+static int on_user_input(int client_fd, Connection *conn, char buffer[MSS - HEADER_NETWORK_SIZE]) 
 {
     int res = OK;
 
+    if (is_window_full(conn)) {
+        printf("Unable to process input. Window full.\n");
+        return ERR_WINDOW_FULL;
+    }
+
+    int max_length = MSS - HEADER_NETWORK_SIZE;
     if (fgets(buffer, max_length, stdin) == NULL) {
         return ERR_STDIN_CLOSED;
     }
     if (strlen(buffer) > 0) {
         buffer[strlen(buffer) - 1] = '\0'; // remove '\n'
     }
-    
 
-    header->flag_seq = TRUE;
-    header->flag_ack = FALSE;
-    res = send_packet(client_fd, peer_sock, header, buffer, timeouts);
+    ushort payload_len = (ushort)(strlen(buffer) + 1);
+    byte *payload = (byte *)malloc(payload_len);
+    if (payload == NULL) {
+        return ERR_OUT_OF_MEM;
+    }
+    memcpy(payload, buffer, payload_len);
+    
+    Header2 header = make_seq_header(conn->next_seq, payload_len);
+    res = send_packet(client_fd, conn, &header, payload);
     if (res < 0) {
         perror("send_packet");
     }
@@ -97,92 +104,41 @@ static int on_user_input(Header *header, char *buffer, size_t max_length, int cl
     return res;
 }
 
-static int on_packet_received(Header *header, char *recv_buffer, char *send_buffer, int client_fd, long *timeouts) 
+static int on_packet_arrived(int receiver_fd, Connection *conn) 
 {
     int res = OK;
 
-    byte gate[sizeof(Packet)];
-    Packet *packet = (Packet *)gate;
-    struct sockaddr_in peer;
-    socklen_t peer_length = sizeof(peer);
-
-    ssize_t length = receive_packet(client_fd, gate, &peer);
-    if (length < 0) {
-        // drop packet
-        // we'll request again on a timeout
-        return length;
-    }
-
-    if (packet->header.flag_ack) {
-        if (packet->header.ack == header->seq) {
-            last_ack = packet->header.ack;
-            retries = 0;
-        } else if (is_invalid_ack(packet->header.ack, last_ack, header->seq)) {
-            // drop packet
-        } else {
-            last_ack = packet->header.ack;
-            retries = 0;
-
-            uint temp = header->seq;
-            header->seq = packet->header.ack;
-            header->flag_seq = TRUE;
-            header->flag_ack = FALSE;
-            res = send_packet(client_fd, &peer, header, send_buffer + (MSS * packet->header.ack), timeouts);
-            if (res < 0) {
-                perror("send_packet");
-            }
-            header->seq = temp;
-        }
-    }
-
-    if (packet->header.flag_seq) {
-        // copy into buffer or drop
-        char *buffer_dest;
-        if (packet->header.seq == header->ack) {
-            buffer_dest = recv_buffer + (MSS * packet->header.seq);
-
-            size_t payload_length = strlen((char *)packet->payload) + 1;
-            memcpy(buffer_dest, packet->payload, payload_length);
-            
-            header->ack = increment_seq_ack(header->ack);
-        } else {
-            buffer_dest = NULL;
-        }
-
-        // acknowledge
-        header->flag_seq = FALSE;
-        header->flag_ack = TRUE;
-        res = send_packet(client_fd, &peer, header, NULL, NULL);
-        if (res < 0) {
-            perror("send_packet");
-        }
-
-        // process if not dropped
-        if (buffer_dest) {
-            process_data(buffer_dest);
-        }
+    ssize_t bytes_received = receive_packet(receiver_fd, conn);
+    if (bytes_received < 0) {
+        return bytes_received;
     }
 
     return res;
 }
 
 /// @brief Main client loop
-static int main_loop(struct pollfd *fds_watched, int client_fd, const struct sockaddr_in *peer_sock) 
+static int main_loop(struct pollfd *fds_watched, int client_fd, Connection *conn) 
 {
     int res = OK;
 
-    long timeouts[WINDOW_LENGTH + 1] = {0};
-    char send_buffer[BUFFER_SIZE];
-    char recv_buffer[BUFFER_SIZE];
-    Header curr_header = make_header(WINDOW_LENGTH, NULL, NULL);
-
+    char input_buff[MSS - HEADER_NETWORK_SIZE];
     while (1) {
-        int next_wait_ms = -1;
-        if (timeouts[last_ack] != 0) {
-            next_wait_ms = (int)(timeouts[last_ack] - monotonic_ms);
-            if (next_wait_ms < 0) {
-                next_wait_ms = 0;
-            }  
+        // re-calculate packet timeout
+        int timeout;
+        if (conn->rtt_smoothed < 0 || conn->rtt_variance < 0) {
+            timeout = DEFAULT_PACKET_TIMEOUT_MS;
+        } else {
+            timeout = conn->rtt_smoothed + max(MIN_RTTVAR_MS, 4*conn->rtt_variance);
+        }
+        for (uint i = 0; i < conn->sent_buff[conn->last_ack_rcvd].retries; i++) {
+            timeout *= 2;
+        }
+
+        // re-calculate poll timeout
+        int next_wait = -1;
+        if (conn->last_ack_rcvd != conn->next_seq) {
+            long timestamp = conn->sent_buff[conn->last_ack_rcvd].time;
+            next_wait = max(0, timeout - (int)(monotonic_ms - timestamp));
         }
 
         // clear revents
@@ -191,7 +147,7 @@ static int main_loop(struct pollfd *fds_watched, int client_fd, const struct soc
         }
         
         // wait for poll event
-        int ready = poll(fds_watched, NUM_FDS, next_wait_ms);
+        int ready = poll(fds_watched, NUM_FDS, next_wait);
         if (ready < 0 && errno == EINTR) {
             continue;
         } else if (ready < 0) {
@@ -200,41 +156,45 @@ static int main_loop(struct pollfd *fds_watched, int client_fd, const struct soc
         }
 
         if (fds_watched[0].revents & (POLLIN | POLLHUP)) {
-            char *buffer_ptr = send_buffer + (MSS * curr_header.seq);
-            res = on_user_input(&curr_header, buffer_ptr, MSS, client_fd, peer_sock, timeouts);
+            res = on_user_input(client_fd, conn, input_buff);
             if (res == ERR_STDIN_CLOSED) {
                 break;
             }
         }
 
         if (fds_watched[1].revents & POLLIN) {
-            res = on_packet_received(&curr_header, recv_buffer, send_buffer, client_fd, timeouts);
-            if (res < 0 && res != ERR_CORRUPTED) {
-                printf("Error sending packet %d\n", curr_header.seq);
+            res = on_packet_arrived(client_fd, conn);
+            if (res < 0 && res != ERR_CORRUPTED && res != ERR_LENGTH_MISMATCH) {
+                // printf("Error on packet arrival (Error %d)\n", res);
             }
         }
 
-        if (increment_seq_ack(curr_header.seq) != last_ack) {
-            // send any packets you may have pending
-        }
-        if (curr_header.seq != last_ack && timeouts[last_ack] <= monotonic_ms) {
+        // resend any timed out packets
+        uint stop_seq = conn->next_seq;
+        for (uint seq = conn->last_ack_rcvd; seq != stop_seq; seq = increment_sync(seq)) {
+            SentPacket *pending_pkt = &(conn->sent_buff[seq]);
+            
+            if ((monotonic_ms - pending_pkt->time) < timeout) {
+                continue;
+            }
+
+            printf("packet %d timed out at timeout=%dms\n", seq, timeout);
+
+            int retries = pending_pkt->retries;
             if (retries >= MAX_RETRIES) {
                 perror("max retries exceeded");
-                break;
-            } else {
-                retries++;
+                return ERR_MAX_RETRIES;
             }
 
-            uint temp = curr_header.seq;
-            curr_header.seq = last_ack;
-            curr_header.flag_seq = TRUE;
-            curr_header.flag_ack = FALSE;
-            res = send_packet(client_fd, peer_sock, &curr_header, send_buffer + (MSS * curr_header.seq), timeouts);
+            Header2 header = make_seq_header(seq, pending_pkt->payload_len);
+            res = send_packet(client_fd, conn, &header, pending_pkt->payload);
             if (res < 0) {
-                printf("Error resending packet %d\n", curr_header.seq);
+                printf("Error resending packet %d\n", header.sync);
             }
-            curr_header.seq = temp;
+
+            pending_pkt->retries = retries + 1;
         }
+        conn->next_seq = stop_seq;
     }
 
     return OK;
@@ -254,9 +214,9 @@ int main(int argc, char **argv)
     }
 
     // init socket stuff
-    struct sockaddr_in network = {0};
+    struct sockaddr_in peer = {0};
     int client_fd = -1;
-    res = sock_init(args, &network, &client_fd);
+    res = sock_init(args, &peer, &client_fd);
     if (res < 0) {
         return EXIT_FAILURE;
     }
@@ -273,7 +233,8 @@ int main(int argc, char **argv)
     printf("Ctrl+D exits.\n");
 
     // main loop
-    res = main_loop(fds_watched, client_fd, &network);
+    Connection conn = make_connection(&peer);
+    res = main_loop(fds_watched, client_fd, &conn);
     if (res != OK) {
         res = EXIT_FAILURE;
     }

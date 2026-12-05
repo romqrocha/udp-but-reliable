@@ -24,7 +24,7 @@ int max(int x, int y) {
     return x > y ? x : y;
 }
 
-Connection make_connection(struct sockaddr_in *peer_addr_in) {
+Connection make_connection(struct sockaddr_in *peer_addr_in, int wlength) {
     Connection conn;
     if (peer_addr_in == NULL) {
         conn.peer_addr_in.sin_port = 0;
@@ -37,15 +37,11 @@ Connection make_connection(struct sockaddr_in *peer_addr_in) {
     conn.packets_processed = 0;
     conn.rtt_variance = -1;
     conn.rtt_smoothed = -1;
-    for (int s = 0; s < WINDOW_LENGTH + 1; s++) {
-        conn.recv_buff[s].payload_len = 0;
-        conn.recv_buff[s].payload = NULL;
-    }
-    for (int s = 0; s < WINDOW_LENGTH + 1; s++) {
-        conn.sent_buff[s].payload_len = 0;
-        conn.sent_buff[s].payload = NULL;
-        conn.sent_buff[s].retries = 0;
-    }
+    conn.wlength = wlength;
+
+    conn.recv_buff = (ReceivedPacket *)calloc(wlength + 1, sizeof(ReceivedPacket));
+    conn.sent_buff = (SentPacket *)calloc(wlength + 1, sizeof(SentPacket));
+
     return conn;
 }
 
@@ -112,13 +108,13 @@ size_t packet_length(Header *header) {
     return len;
 }
 
-uint increment_sync(uint sync_num) {
-    return (sync_num + 1) % (WINDOW_LENGTH + 1);
+uint increment_sync(uint sync_num, uint max_num) {
+    return (sync_num + 1) % (max_num + 1);
 }
 
-uint decrement_sync(uint sync_num) {
+uint decrement_sync(uint sync_num, uint max_num) {
     if (sync_num == 0) {
-        return WINDOW_LENGTH;
+        return max_num;
     } else {
         return sync_num - 1;
     }
@@ -133,7 +129,7 @@ byte is_invalid_ack(uint received_ack, uint last_ack, uint curr_seq) {
 }
 
 byte is_window_full(Connection *conn) {
-    return (increment_sync(conn->next_seq) == conn->last_ack_rcvd);
+    return (increment_sync(conn->next_seq, conn->wlength) == conn->last_ack_rcvd);
 }
 
 void add_to_recv_buff(Connection *conn, byte *payload, ushort len, uint seq) {
@@ -213,7 +209,7 @@ int send_packet(int sender_fd, Connection *conn, Header *header, byte *payload)
     // add to sent buffer if needed
     if (header->flags & MASK_SEQ) {
         add_to_send_buff(conn, payload, header->length, header->sync);
-        conn->next_seq = increment_sync(header->sync);
+        conn->next_seq = increment_sync(header->sync, conn->wlength);
     }
 
     // [DEBUG] //
@@ -301,7 +297,7 @@ int receive_packet(int receiver_fd, Connection *conn) {
         // decide whether to add to buffer
         if (header.sync == conn->last_ack_sent) {
             add_to_recv_buff(conn, payload, header.length, header.sync);
-            next_ack = increment_sync(next_ack);
+            next_ack = increment_sync(next_ack, conn->wlength);
         }
 
         // acknowledge
@@ -318,8 +314,11 @@ int receive_packet(int receiver_fd, Connection *conn) {
         }
 
         // take normal ACKs as an opportunity to update roundtrip variables
-        if (header.sync == conn->next_seq && conn->sent_buff[decrement_sync(header.sync)].retries == 0) {
-            int roundtrip = (int)(monotonic_ms - conn->sent_buff[decrement_sync(header.sync)].time);
+        if (header.sync == conn->next_seq 
+                && conn->sent_buff[decrement_sync(header.sync, conn->wlength)].retries == 0
+        ) {
+            int roundtrip = 
+                (int)(monotonic_ms - conn->sent_buff[decrement_sync(header.sync, conn->wlength)].time);
 
             if (conn->rtt_variance < 0) {
                 conn->rtt_variance = (int)((1/2.0)*roundtrip);
@@ -339,7 +338,7 @@ int receive_packet(int receiver_fd, Connection *conn) {
 
         // resend packets when requested
         uint stop_seq = conn->next_seq;
-        for (uint seq = header.sync; seq != stop_seq; seq = increment_sync(seq)) {
+        for (uint seq = header.sync; seq != stop_seq; seq = increment_sync(seq, conn->wlength)) {
             SentPacket *pending_pkt = &(conn->sent_buff[seq]);
 
             int retries = pending_pkt->retries;

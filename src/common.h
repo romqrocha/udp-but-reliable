@@ -16,7 +16,6 @@
 #define ERR_INVALID_ACK -9
 #define ERR_WINDOW_FULL -10
 
-#define WINDOW_LENGTH 2
 #define MSS 1024
 #define MAX_RETRIES 4
 #define MIN_RTTVAR_MS 20
@@ -60,10 +59,11 @@ typedef struct Connection {
     uint packets_processed;
     int rtt_variance;
     int rtt_smoothed;
-    SentPacket sent_buff[WINDOW_LENGTH + 1];
-    ReceivedPacket recv_buff[WINDOW_LENGTH + 1];
+    SentPacket *sent_buff;
+    ReceivedPacket *recv_buff;
+    int wlength;
 } Connection;
-Connection make_connection(struct sockaddr_in *peer_addr_in);
+Connection make_connection(struct sockaddr_in *peer_addr_in, int wlength);
 void add_to_recv_buff(Connection *conn, byte *payload, ushort len, uint seq);
 void add_to_send_buff(Connection *conn, byte *payload, ushort len, uint seq);
 
@@ -88,15 +88,17 @@ byte checksum_is_valid(void *packet, int length);
 /// @param header the packet's header
 size_t packet_length(Header *header);
 
-/// @brief Increments a SEQ Number, ACK Number, or similar by wrapping around the window length
+/// @brief Increments a SEQ Number, ACK Number, or similar by wrapping around the max num
 /// @param sync_num the number to be incremented
+/// @param max_num the max number before wrapping
 /// @return the incremented number
-uint increment_sync(uint sync_num);
+uint increment_sync(uint sync_num, uint max_num);
 
 /// @brief Decrements a SEQ Number, ACK Number, or similar by wrapping around the window length
 /// @param sync_num the number to be decremented
+/// @param max_num the max number before wrapping
 /// @return the decremented number
-uint decrement_sync(uint sync_num);
+uint decrement_sync(uint sync_num, uint max_num);
 
 /// @brief Checks if the received ACK number is invalid, given the last received ACK and the current SEQ number. 
 /// @param received_ack the ACK number to validate 

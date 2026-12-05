@@ -9,19 +9,20 @@
 
 #include "common.h"
 
-#define ARG_COUNT 3
+#define ARG_COUNT 4
 #define NUM_FDS 2
 
 typedef struct Args {
     struct in_addr network_ip;
     unsigned short network_port;
+    int wlength;
 } Args;
 
 /// @brief Prints the usage/help message
 /// @param program argv[0]
 static void usage(const char *program)
 {
-    fprintf(stderr, "Usage: %s <network-ip> <network-port>\n", program);
+    fprintf(stderr, "Usage: %s <network-ip> <network-port> <window-length>\n", program);
 }
 
 /// @brief Handles parsing of command line arguments
@@ -45,6 +46,14 @@ static int parse_args(int argc, char **argv, Args *args_out)
     }
 
     args_out->network_port = (unsigned short)strtoul(argv[2], NULL, 10);
+    
+    int wlength = (int)(strtol(argv[3], NULL, 10));
+    printf("%d\n", wlength);
+    if (wlength < 0 || wlength > 1000) {
+        fprintf(stderr, "Invalid Window Length: %d\n", wlength);
+        return ERR;
+    }
+    args_out->wlength = wlength;
 
     return OK;
 }
@@ -113,8 +122,8 @@ static int on_packet_arrived(int receiver_fd, Connection *conn)
         return bytes_received;
     }
 
-    uint next_to_process = conn->packets_processed % (WINDOW_LENGTH + 1);
-    if (next_to_process == decrement_sync(conn->last_ack_sent)) {
+    uint next_to_process = conn->packets_processed % (conn->wlength + 1);
+    if (next_to_process == decrement_sync(conn->last_ack_sent, conn->wlength)) {
         byte *payload = conn->recv_buff[next_to_process].payload;
         ushort payload_len = conn->recv_buff[next_to_process].payload_len;
 
@@ -210,7 +219,7 @@ static int main_loop(struct pollfd *fds_watched, int client_fd, Connection *conn
 
         // resend any timed out packets
         uint stop_seq = conn->next_seq;
-        for (uint seq = conn->last_ack_rcvd; seq != stop_seq; seq = increment_sync(seq)) {
+        for (uint seq = conn->last_ack_rcvd; seq != stop_seq; seq = increment_sync(seq, conn->wlength)) {
             SentPacket *pending_pkt = &(conn->sent_buff[seq]);
             
             if ((monotonic_ms - pending_pkt->time) < timeout) {
@@ -272,7 +281,7 @@ int main(int argc, char **argv)
     printf("Ctrl+D exits.\n");
 
     // main loop
-    Connection conn = make_connection(&peer);
+    Connection conn = make_connection(&peer, args.wlength);
     res = main_loop(fds_watched, client_fd, &conn);
     if (res != OK) {
         res = EXIT_FAILURE;

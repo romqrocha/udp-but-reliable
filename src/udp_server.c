@@ -9,20 +9,33 @@
 
 #include "common.h"
 
-#define ARG_COUNT 2
+#define ARG_COUNT 3
+
+typedef struct Args {
+    unsigned short port;
+    int wlength;
+} Args;
 
 /// @brief Handles the parsing of command line arguments
 /// @param argc number of arguments entered
 /// @param argv the arguments themselves
-/// @param listen_port_out where to write the parsed arg
+/// @param args_out where to output the parsed arguments
 /// @return OK/ERR
-static int parse_args(int argc, char **argv, unsigned short *listen_port_out) 
+static int parse_args(int argc, char **argv, Args *args_out) 
 {
     if (argc != ARG_COUNT) {
         return ERR;
     }
 
-    *listen_port_out = (unsigned short)strtoul(argv[1], NULL, 10);
+    args_out->port = (unsigned short)strtoul(argv[1], NULL, 10);
+
+    int wlength = (int)(strtol(argv[2], NULL, 10));
+    printf("%d\n", wlength);
+    if (wlength < 0 || wlength > 1000) {
+        fprintf(stderr, "Invalid Window Length: %d\n", wlength);
+        return ERR;
+    }
+    args_out->wlength = wlength;
 
     return OK;
 }
@@ -31,7 +44,7 @@ static int parse_args(int argc, char **argv, unsigned short *listen_port_out)
 /// @param program argv[0]
 static void usage(const char *program)
 {
-    fprintf(stderr, "Usage: %s <listen-port>\n", program);
+    fprintf(stderr, "Usage: %s <listen-port> <window-length>\n", program);
 }
 
 /// @brief Initializes the socket's file descriptor and local listening address, and also binds it.
@@ -69,8 +82,8 @@ static int on_packet_arrived(int receiver_fd, Connection *conn)
         return bytes_received;
     }
 
-    uint next_to_process = conn->packets_processed % (WINDOW_LENGTH + 1);
-    if (next_to_process == decrement_sync(conn->last_ack_sent)) {
+    uint next_to_process = conn->packets_processed % (conn->wlength + 1);
+    if (next_to_process == decrement_sync(conn->last_ack_sent, conn->wlength)) {
         byte *payload = conn->recv_buff[next_to_process].payload;
         ushort payload_len = conn->recv_buff[next_to_process].payload_len;
         ushort reply_payload_len = payload_len + 1;
@@ -142,7 +155,7 @@ static int main_loop(struct pollfd *watched_fd, int server_fd, Connection *conn)
 
         // resend any timed out packets
         uint stop_seq = conn->next_seq;
-        for (uint seq = conn->last_ack_rcvd; seq != stop_seq; seq = increment_sync(seq)) {
+        for (uint seq = conn->last_ack_rcvd; seq != stop_seq; seq = increment_sync(seq, conn->wlength)) {
             SentPacket *pending_pkt = &(conn->sent_buff[seq]);
             
             if ((monotonic_ms - pending_pkt->time) < timeout) {
@@ -175,8 +188,8 @@ int main(int argc, char **argv)
     int res;
 
     // parse args
-    unsigned short port;
-    res = parse_args(argc, argv, &port);
+    Args args;
+    res = parse_args(argc, argv, &args);
     if (res < 0) {
         usage(argv[0]);
         return EXIT_FAILURE;
@@ -185,7 +198,7 @@ int main(int argc, char **argv)
     // init socket stuff
     int server_fd;
     struct sockaddr_in local = {0};
-    res = sock_init_local(port, &server_fd, &local);
+    res = sock_init_local(args.port, &server_fd, &local);
     if (res < 0) {
         close(server_fd);
         return EXIT_FAILURE;
@@ -194,10 +207,10 @@ int main(int argc, char **argv)
     struct pollfd watched_fd = { .fd = server_fd, .events = POLLIN, .revents = 0 };
 
     // get ready to listen
-    printf("UDP server listening on 127.0.0.1:%u\n", port);
+    printf("UDP server listening on 127.0.0.1:%u\n", args.port);
     fflush(stdout);
 
-    Connection conn = make_connection(NULL);
+    Connection conn = make_connection(NULL, args.wlength);
     main_loop(&watched_fd, server_fd, &conn);
 
     return 0;

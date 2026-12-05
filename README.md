@@ -1,5 +1,3 @@
-build/udp_server 9001
+WIP
 
-build/network --listen-port 9000 --server-ip 127.0.0.1 --server-port 9001 --loss 0.2 --delay 0.8 --corrupt 0.33 --max-delay-ms 500 --seed 42
-
-build/udp_client 127.0.0.1 9000
+run `make build` to build

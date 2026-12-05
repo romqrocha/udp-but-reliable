@@ -17,7 +17,7 @@
 #define ERR_WINDOW_FULL -10
 
 #define MSS 1024
-#define MAX_RETRIES 4
+#define MAX_RETRIES 10
 #define MIN_RTTVAR_MS 20
 #define DEFAULT_PACKET_TIMEOUT_MS 3000
 
